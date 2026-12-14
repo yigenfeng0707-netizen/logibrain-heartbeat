@@ -65,6 +65,51 @@ jobs:
               --comment "✅ 服务已恢复（$TS health=${{ steps.check.outputs.health }} onto=${{ steps.check.outputs.onto }}），由心跳自动关闭。"
           done
 
+      - name: 监控自检（调度降频防护）
+        if: steps.check.outputs.ok == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # GitHub 对低活跃仓库的 schedule 会降频（本工作流配置 */10，实测 ~14-17h 才跑一次）。
+          # 本步在每次实际运行时计算与上次成功心跳的间隔，超过 60 分钟则开/更新
+          # monitor-gap issue，把"监控静默失明"变成可见告警。接入常驻外部探测后可移除。
+          gh label create monitor-gap --color E99695 --description "心跳调度欠账（监控盲区）" -R "$GITHUB_REPOSITORY" 2>/dev/null || true
+          TS=$(date -u +%s)
+          LAST=$(gh run list -R "$GITHUB_REPOSITORY" --workflow heartbeat --status success --limit 1 --json createdAt --jq '.[0].createdAt' 2>/dev/null || echo "")
+          if [ -z "$LAST" ]; then
+            echo "无历史成功记录（首次运行），跳过自检"
+            exit 0
+          fi
+          LAPS=$(( TS - $(date -u -d "$LAST" +%s) ))
+          H=$(( LAPS / 3600 ))
+          echo "距上次成功心跳: ${LAPS}s (~${H}h)"
+          if [ "$LAPS" -le 3600 ]; then
+            # 间隔正常，关闭已存在的 monitor-gap issue（若有）
+            for N in $(gh issue list -R "$GITHUB_REPOSITORY" --label monitor-gap --state open --json number --jq '.[].number'); do
+              gh issue close -R "$GITHUB_REPOSITORY" "$N" --comment "✅ 心跳间隔已恢复正常（本次间隔 $(( LAPS / 60 )) 分钟），自动关闭。"
+            done
+            exit 0
+          fi
+          BODY="**@yigenfeng0707-netizen 心跳监控降频**（检查时间 $(date -u +%FT%TZ)）
+
+          - 距上次成功心跳：**${H} 小时**（配置为每 10 分钟一次）
+          - 原因：GitHub 对低活跃仓库的 schedule 严重降频，实际 ~1-2 次/天
+          - 影响：yunliyuan.cn 机器级故障（宕机/断网）最长 $(( H + 1 )) 小时后才被发现
+          - 说明：服务级故障已由 ECS 内 Prometheus→飞书/邮件 双通道覆盖（不受此影响）
+
+          **处置选项**：接入常驻外部探测（阿里云云监控站点监控 / UptimeRobot）后本 issue 可关闭。"
+          N=$(gh issue list -R "$GITHUB_REPOSITORY" --label monitor-gap --state open --json number --jq '.[0].number')
+          if [ -n "$N" ]; then
+            gh issue edit "$N" --body "$BODY" >/dev/null
+            echo "已更新 monitor-gap issue #$N"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" \
+              --title "⚠️ 心跳监控降频（距上次心跳 ${H} 小时）" \
+              --label "monitor-gap" \
+              --body "$BODY" >/dev/null
+            echo "已创建 monitor-gap issue"
+          fi
+
   keepalive:
     # 每月 1 日空提交一次，防 GitHub 60 天无活动停用定时任务
     if: github.event.schedule == '0 1 1 * *'
