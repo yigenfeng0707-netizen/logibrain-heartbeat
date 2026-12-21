@@ -100,7 +100,9 @@ jobs:
           **处置选项**：接入常驻外部探测（阿里云云监控站点监控 / UptimeRobot）后本 issue 可关闭。"
           N=$(gh issue list -R "$GITHUB_REPOSITORY" --label monitor-gap --state open --json number --jq '.[0].number')
           if [ -n "$N" ]; then
-            gh issue edit "$N" --body "$BODY" >/dev/null
+            # -R 必带：本工作流不 checkout，gh 无 -R 时从 cwd 的 git 远程解析仓库名
+            # （12-14 调度降频后每日踩中此分支，缺 -R 导致自检连挂 7 天）
+            gh issue edit "$N" -R "$GITHUB_REPOSITORY" --body "$BODY" >/dev/null
             echo "已更新 monitor-gap issue #$N"
           else
             gh issue create -R "$GITHUB_REPOSITORY" \
